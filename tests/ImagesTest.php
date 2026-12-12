@@ -247,7 +247,7 @@ final class ImagesTest extends TestCase
 		$path = self::images()->saveFile($this->jpeg(1600, 1200), 'products');
 		$wider = self::images(['sizes' => ['small' => 400, 'large' => 1000, 'huge' => 1400]]);
 		self::assertFileDoesNotExist(self::file(Images::sizedPath($path, 1400)));
-		self::assertSame(3, $wider->regenerate('products'));
+		self::assertSame(1, $wider->regenerate('products'), 'only the missing copy is counted');
 		self::assertSame([1400, 1050], array_slice(getimagesize(self::file(Images::sizedPath($path, 1400))), 0, 2));
 		self::assertSame(0, $wider->regenerate('products'), 'nothing missing now');
 	}

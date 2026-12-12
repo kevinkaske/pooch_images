@@ -162,7 +162,7 @@ final class Images
 
 	/**
 	 * Make any missing copies for every image in public/<folder>/<$folder>/, for example after
-	 * changing `sizes`. Returns how many copies were made.
+	 * changing `sizes`. Returns how many missing copies were made.
 	 */
 	public function regenerate(string $folder = ''): int
 	{
@@ -172,11 +172,13 @@ final class Images
 			if (!preg_match('/^[a-f0-9]{32}\.(jpg|png|webp|gif)$/', basename($file))) {
 				continue;
 			}
-			foreach ($this->settings['sizes'] as $width) {
-				if (!is_file(self::sizedPath($file, $width))) {
-					$made += $this->makeSizes($this->relative($file));
-					break;
-				}
+			$missing = array_filter($this->settings['sizes'], static fn (int $width): bool => !is_file(self::sizedPath($file, $width)));
+			if ($missing === []) {
+				continue;
+			}
+			$this->makeSizes($this->relative($file));
+			foreach ($missing as $width) {
+				$made += is_file(self::sizedPath($file, $width)) ? 1 : 0;
 			}
 		}
 		return $made;
