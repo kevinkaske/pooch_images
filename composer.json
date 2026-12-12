@@ -1,0 +1,34 @@
+{
+	"name": "kevinkaske/pooch_images",
+	"description": "Image uploads for Pooch apps: checked by content, saved under random names, with resized copies and srcset helpers.",
+	"license": "MIT",
+	"authors": [
+		{
+			"name": "Kevin Kaske"
+		}
+	],
+	"minimum-stability": "dev",
+	"prefer-stable": true,
+	"require": {
+		"php": ">=8.3",
+		"ext-gd": "*",
+		"ext-fileinfo": "*",
+		"kevinkaske/pooch": "^1.6"
+	},
+	"require-dev": {
+		"phpunit/phpunit": "^13.4"
+	},
+	"autoload": {
+		"psr-4": {
+			"PoochImages\\": "src/"
+		}
+	},
+	"autoload-dev": {
+		"psr-4": {
+			"PoochImages\\Tests\\": "tests/"
+		}
+	},
+	"scripts": {
+		"test": "phpunit"
+	}
+}
