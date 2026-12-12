@@ -9,8 +9,6 @@ Image uploads for [Pooch](https://github.com/kevinkaske/pooch) apps.
 - Smaller copies are made for each width you set, with transparency kept. GIFs are kept as they are, so animations work.
 - `srcset` helpers let the browser pick the right copy.
 
-**In development: not released yet.**
-
 Requires PHP 8.3+ with GD (and EXIF, to turn phone photos upright), and Pooch 1.6+.
 
 ## Install
