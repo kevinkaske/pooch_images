@@ -3,6 +3,10 @@
 What changed in each release of pooch_images.
 
 ## Unreleased
+Nothing yet.
+
+## [0.2.0] - 2026-12-14
+Fixes from testing the plugin, and cleaner GIFs.
 
 ### Security
 - GIFs are saved without their comments, XMP and anything added after the end of the image, which 0.1.0 kept. Their
@@ -32,4 +36,5 @@ The first release.
   folder.
 - `PoochImages\HasImages` for controllers and jobs; an example gallery and a resize job in `setup/`.
 
+[0.2.0]: https://github.com/kevinkaske/pooch_images/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/kevinkaske/pooch_images/releases/tag/v0.1.0
