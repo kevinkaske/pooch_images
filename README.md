@@ -6,7 +6,8 @@ Image uploads for [Pooch](https://github.com/kevinkaske/pooch) apps.
   accepted, with limits on file size and on pixels.
 - Images are saved under random names in `public/uploads/`, saved again without their metadata (such as where a phone
   photo was taken), and turned upright.
-- Smaller copies are made for each width you set, with transparency kept. GIFs are kept as they are, so animations work.
+- Smaller copies are made for each width you set, with transparency kept. GIFs lose their metadata but keep their frames
+  as they are, so animations work. They don't get smaller copies.
 - `srcset` helpers let the browser pick the right copy.
 
 Requires PHP 8.3+ with GD (and EXIF, to turn phone photos upright), and Pooch 1.6+.
@@ -32,7 +33,7 @@ $config['images'] = array(
 | `folder` | `uploads` | Images are saved under `public/uploads/`. |
 | `max_bytes` | `10485760` (10 MB) | The largest file accepted. |
 | `max_pixels` | `40000000` | The most pixels (width × height). Decoding a huge image takes a lot of memory. |
-| `types` | JPEG, PNG, WebP, GIF | The MIME types accepted. |
+| `types` | JPEG, PNG, WebP, GIF | The MIME types accepted, at least one. |
 | `sizes` | `small` 400, `large` 1000 | The resized copies: a name and a width for each. Copies are only made narrower than the original. |
 | `strip_metadata` | `true` | Save originals again without their metadata. |
 

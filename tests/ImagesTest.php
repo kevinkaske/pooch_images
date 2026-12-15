@@ -8,6 +8,7 @@ use PHPUnit\Framework\TestCase;
 use PoochImages\Images;
 use PoochImages\Refused;
 use PoochImages\Settings;
+use RuntimeException;
 
 final class ImagesTest extends TestCase
 {
@@ -23,7 +24,7 @@ final class ImagesTest extends TestCase
 	protected function tearDown(): void
 	{
 		exec('rm -rf '.escapeshellarg($this->scratch).' '.escapeshellarg(ROOT.'/public/uploads'));
-		unset($GLOBALS['config']);
+		unset($GLOBALS['config'], $GLOBALS['uploads']);
 	}
 
 	private static function images(array $settings = []): Images
@@ -146,7 +147,7 @@ final class ImagesTest extends TestCase
 		imagegif(imagecreatetruecolor(1200, 600), $gif);
 		$path = self::images()->saveFile($gif);
 		self::assertStringEndsWith('.gif', $path);
-		self::assertSame(md5_file($gif), md5_file(self::file($path)), 'GIFs are saved as they are, so animations keep working');
+		self::assertSame(md5_file($gif), md5_file(self::file($path)), 'a GIF without metadata is saved as it is');
 		self::assertFileDoesNotExist(self::file(Images::sizedPath($path, 400)));
 	}
 
@@ -160,8 +161,8 @@ final class ImagesTest extends TestCase
 			'text named .jpg' => [[], $this->write('notes.jpg', 'just some text'), 'Upload a JPEG, PNG, WebP or GIF image.'],
 			'HTML named .png' => [[], $this->write('page.png', '<html><script>alert(1)</script></html>'), 'Upload a JPEG, PNG, WebP or GIF image.'],
 			'a PNG named .jpg, when only JPEG is allowed' => [['types' => ['image/jpeg']], $this->write('x.jpg', $png), 'Upload a JPEG image.'],
-			'too many bytes' => [['max_bytes' => 100], $this->write('x.png', $png), 'The image is too large. The limit is 0 KB.'],
-			'too many pixels' => [['max_pixels' => 10000], $this->write('x.png', $png), 'The image is too large: the limit is 0 megapixels.'],
+			'too many bytes' => [['max_bytes' => 100], $this->write('x.png', $png), 'The image is too large. The limit is 100 bytes.'],
+			'too many pixels' => [['max_pixels' => 10000], $this->write('x.png', $png), 'The image is too large: the limit is 10,000 pixels.'],
 			'a damaged JPEG' => [[], $this->write('x.jpg', substr(file_get_contents($this->jpeg(400, 400)), 0, 400)), null],
 		];
 		foreach ($cases as $name => [$settings, $file, $message]) {
@@ -275,7 +276,7 @@ final class ImagesTest extends TestCase
 		self::assertSame(ROOT.'/public', $settings['public_dir']);
 		self::assertSame(['small' => 400, 'large' => 1000], $settings['sizes']);
 		self::assertSame(['small' => 300, 'large' => 900], Settings::fromConfig(['images' => ['sizes' => ['large' => 900, 'small' => 300]]])['sizes'], 'narrowest first');
-		$bad = [['folder' => '../x'], ['folder' => ''], ['folder' => 'Up Loads'], ['types' => ['image/svg+xml']], ['sizes' => [400]],
+		$bad = [['folder' => '../x'], ['folder' => ''], ['folder' => 'Up Loads'], ['types' => ['image/svg+xml']], ['types' => []], ['sizes' => [400]],
 			['sizes' => ['x' => 5]], ['max_bytes' => '10MB'], ['max_pixels' => 0]];
 		foreach ($bad as $settings) {
 			try {
@@ -287,5 +288,156 @@ final class ImagesTest extends TestCase
 		}
 		$this->expectException(InvalidArgumentException::class);
 		self::images()->saveFile($this->jpeg(100, 100), '../escape');
+	}
+
+	/** A GIF with two frames that repeats forever, and $extra blocks before the second frame */
+	private static function animation(string $extra = ''): string
+	{
+		ob_start();
+		imagegif(imagecreate(60, 40));
+		$gif = ob_get_clean();
+		$start = 13 + 3 * (2 << (ord($gif[10]) & 7));
+		$frame = "\x21\xF9\x04\x00\x14\x00\x00\x00".substr($gif, strpos($gif, "\x2C", $start), -1);
+		$loop = "\x21\xFF\x0BNETSCAPE2.0\x03\x01\x00\x00\x00";
+		return 'GIF89a'.substr($gif, 6, $start - 6).$loop.$frame.$extra.$frame."\x3B";
+	}
+
+	public function testGifsKeepTheirFramesAndLoseEverythingElse(): void
+	{
+		$clean = self::animation();
+		$saved = fn (string $gif, array $settings = []): string => file_get_contents(self::file(self::images($settings)->saveFile($this->write('x.gif', $gif))));
+		self::assertSame($clean, $saved($clean), 'both frames, their timing and the loop count are kept');
+
+		$comment = "\x21\xFE\x06secret\x00";
+		$xmp = "\x21\xFF\x0BXMP DataXMP\x05<xmp>\x00";
+		self::assertSame($clean, $saved(self::animation($comment.$xmp)), 'comments and XMP are removed');
+		self::assertSame($clean, $saved($clean.'<script>alert(1)</script>'), 'nothing after the end is kept');
+		self::assertSame($clean, $saved(substr($clean, 0, -1)), 'a missing trailer is added, since browsers show these');
+		self::assertSame($clean.'more', $saved($clean.'more', ['strip_metadata' => false]));
+	}
+
+	public function testDamagedImagesAreRefusedEvenWhenTheOriginalIsKept(): void
+	{
+		$gif = self::animation();
+		$hugeFrame = substr_replace($gif, pack('v2', 60000, 60000), strpos($gif, "\x2C", 13 + 3 * (2 << (ord($gif[10]) & 7))) + 5, 4);
+		$damaged = [
+			'the start of a GIF' => substr($gif, 0, 20),
+			'a GIF with no frames' => substr($gif, 0, 13 + 3 * (2 << (ord($gif[10]) & 7))).';',
+			'a GIF cut short in its second frame' => substr($gif, 0, -6),
+			'a GIF with a frame over max_pixels' => $hugeFrame,
+			'the start of a JPEG' => substr(file_get_contents($this->jpeg(400, 400)), 0, 400),
+		];
+		foreach ($damaged as $name => $data) {
+			foreach ([true, false] as $strip) {
+				try {
+					self::images(['strip_metadata' => $strip])->saveFile($this->write('x', $data));
+					self::fail('saved '.$name);
+				} catch (Refused $e) {
+					self::assertStringStartsWith('The image couldn\'t be read.', $e->getMessage(), $name);
+				}
+			}
+		}
+		self::assertSame([], glob(ROOT.'/public/uploads/*') ?: [], 'nothing saved');
+	}
+
+	public function testSizesWithTheSameWidthShareACopy(): void
+	{
+		$images = self::images(['sizes' => ['card' => 400, 'thumb' => 400]]);
+		$path = $images->saveFile($this->jpeg(800, 600));
+		$copy = 'https://www.example.com/'.Images::sizedPath($path, 400);
+		self::assertSame($copy.' 400w', $images->srcset($path));
+		self::assertSame([$copy, $copy], [$images->url($path, 'card'), $images->url($path, 'thumb')]);
+		unlink(self::file(Images::sizedPath($path, 400)));
+		self::assertSame(1, $images->regenerate(), 'one copy, counted once');
+	}
+
+	public function testSrcsetUsesTheWidthAPhotoIsShownAt(): void
+	{
+		$images = self::images(['strip_metadata' => false]);
+		// Stored 1200x800 and turned a quarter by the browser, so shown 800 wide
+		$path = $images->saveFile($this->jpeg(1200, 800, 6));
+		self::assertStringEndsWith($path.' 800w', $images->srcset($path));
+		// Orientation 3 is half a turn: the width stays the same
+		$path = $images->saveFile($this->jpeg(900, 1200, 3));
+		self::assertStringEndsWith($path.' 900w', $images->srcset($path));
+	}
+
+	public function testLimitsInMessages(): void
+	{
+		$cases = [
+			[['max_bytes' => 1], 'The image is too large. The limit is 1 byte.'],
+			[['max_bytes' => 2048], 'The image is too large. The limit is 2 KB.'],
+			[['max_pixels' => 1], 'The image is too large: the limit is 1 pixel.'],
+			[['max_pixels' => 1500000], 'The image is too large: the limit is 1.5 megapixels.'],
+		];
+		$file = $this->jpeg(1600, 1200);
+		foreach ($cases as [$settings, $message]) {
+			try {
+				self::images($settings)->saveFile($file);
+				self::fail('saved with '.json_encode($settings));
+			} catch (Refused $e) {
+				self::assertSame($message, $e->getMessage());
+			}
+		}
+	}
+
+	/** Two uploads as $_FILES has them. $works says whether moving the second one works. */
+	private function twoUploads(bool $works = true): array
+	{
+		$files = [$this->jpeg(1600, 1200), $this->jpeg(1600, 1200)];
+		$GLOBALS['uploads'] = [$files[0] => true, $files[1] => $works];
+		return ['name' => ['a.jpg', 'b.jpg'], 'type' => ['', ''], 'tmp_name' => $files, 'error' => [0, 0], 'size' => [1, 1]];
+	}
+
+	public function testSaveAllLeavesNothingBehindWhenAFileCantBeWritten(): void
+	{
+		$images = self::images(['strip_metadata' => false]);
+		self::assertCount(2, $images->saveAll($this->twoUploads(), 'good'));
+		try {
+			$images->saveAll($this->twoUploads(false), 'photos');
+			self::fail('saved');
+		} catch (RuntimeException $e) {
+			self::assertNotInstanceOf(Refused::class, $e);
+		}
+		self::assertSame([], glob(ROOT.'/public/uploads/photos/*'));
+	}
+
+	public function testTheExampleGalleryAddsAllThePhotosOrNone(): void
+	{
+		if (!class_exists('ApplicationController', false)) {
+			eval('class ApplicationController extends Controller { function __construct($db) { $this->db = $db; $this->config = []; } function redirect($url, $allow_external = false) {} }');
+			require dirname(__DIR__).'/setup/photos_controller.php';
+		}
+		foreach (['works' => null, 'throws' => 'throw', 'returns false' => 'false'] as $name => $failure) {
+			$db = new class ($failure) {
+				public array $rows = [];
+				private array $before = [];
+				public function __construct(private ?string $failure) {}
+				public function startTransaction(): void { $this->before = $this->rows; }
+				public function commit(): void {}
+				public function rollback(): void { $this->rows = $this->before; }
+				public function getLastError(): string { return 'refused'; }
+				public function insert(string $table, array $row): int|false
+				{
+					if ($this->rows !== [] && $this->failure !== null) {
+						return $this->failure === 'throw' ? throw new RuntimeException('refused') : false;
+					}
+					$this->rows[] = $row;
+					return count($this->rows);
+				}
+			};
+			$_FILES['photos'] = $this->twoUploads();
+			$threw = false;
+			try {
+				(new \PhotosController($db))->create();
+			} catch (RuntimeException) {
+				$threw = true;
+			}
+			$_FILES = [];
+			self::assertSame($failure !== null, $threw, $name);
+			self::assertCount($failure === null ? 2 : 0, $db->rows, $name);
+			self::assertCount($failure === null ? 6 : 0, glob(ROOT.'/public/uploads/photos/*'), $name);
+			exec('rm -rf '.escapeshellarg(ROOT.'/public/uploads'));
+		}
 	}
 }

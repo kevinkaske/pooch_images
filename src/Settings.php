@@ -36,8 +36,8 @@ final class Settings
 		'types' => ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
 		// Resized copies made of each image: a name for each, and its width in pixels
 		'sizes' => ['small' => 400, 'large' => 1000],
-		// Save originals again through GD, which drops their metadata (such as where a phone
-		// photo was taken). GIFs are kept as they are, so animations keep working.
+		// Save originals again without their metadata (such as where a phone photo was taken).
+		// GIFs keep their frames as they are, so animations keep working.
 		'strip_metadata' => true,
 	];
 
@@ -67,6 +67,9 @@ final class Settings
 				throw new InvalidArgumentException('images types can only include '.implode(', ', array_keys(self::TYPES)).'.');
 			}
 			$types[] = $type;
+		}
+		if ($types === []) {
+			throw new InvalidArgumentException('images types must include at least one type, such as image/jpeg.');
 		}
 		$settings['types'] = $types;
 

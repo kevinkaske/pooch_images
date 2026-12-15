@@ -29,12 +29,26 @@ class PhotosController extends ApplicationController{
 			return;
 		}
 		$alt = trim(preg_replace('/[\x00-\x1f\x7f]/', '', (string)($_POST['alt'] ?? '')));
-		foreach($paths as $path){
-			$this->db->insert('photos', array(
-				'path' => $path,
-				'alt_text' => $alt === '' ? null : mb_substr($alt, 0, 255),
-				'created_at' => gmdate('Y-m-d H:i:s'),
-			));
+		//All the rows or none. Without its row a photo could never be shown or deleted, so if
+		//the database refuses one, the files are deleted too.
+		try{
+			$this->transaction(function($db) use ($paths, $alt){
+				foreach($paths as $path){
+					$added = $db->insert('photos', array(
+						'path' => $path,
+						'alt_text' => $alt === '' ? null : mb_substr($alt, 0, 255),
+						'created_at' => gmdate('Y-m-d H:i:s'),
+					));
+					if(!$added){
+						throw new RuntimeException('Could not add the photo: '.$db->getLastError());
+					}
+				}
+			});
+		}catch(Throwable $e){
+			foreach($paths as $path){
+				$this->images()->delete($path);
+			}
+			throw $e;
 		}
 		flash('notice', count($paths) === 1 ? 'Photo added.' : count($paths).' photos added.');
 		$this->redirect('/photos');

@@ -23,6 +23,8 @@ use Throwable;
  */
 final class Images
 {
+	private const UNREADABLE = 'The image couldn\'t be read. Try saving it again, or as another type.';
+
 	/** @var array<string,mixed> */
 	private array $settings;
 
@@ -93,9 +95,12 @@ final class Images
 		foreach ($files as $file) {
 			try {
 				$path = $this->save($file, $folder);
-			} catch (Refused $e) {
+			} catch (Throwable $e) {
 				foreach ($paths as $saved) {
 					$this->delete($saved);
+				}
+				if (!$e instanceof Refused) {
+					throw $e;
 				}
 				$name = is_string($file['name'] ?? null) && count($files) > 1 ? self::displayName($file['name']).': ' : '';
 				throw new Refused($name.$e->getMessage());
@@ -125,7 +130,7 @@ final class Images
 
 	/**
 	 * Make the resized copies of a saved image that are narrower than it: one for each width
-	 * in `sizes`. GIFs are left as they are, so animations keep working. Returns how many
+	 * in `sizes`. GIFs don't get copies, since GD would lose their animation. Returns how many
 	 * were made. Never throws: without a copy, url() and srcset() use the original.
 	 */
 	public function makeSizes(string $path): int
@@ -143,7 +148,7 @@ final class Images
 			$width = imagesx($source);
 			$height = imagesy($source);
 			$made = 0;
-			foreach ($this->settings['sizes'] as $target) {
+			foreach ($this->widths() as $target) {
 				if ($width <= $target) {
 					continue;
 				}
@@ -172,7 +177,7 @@ final class Images
 			if (!preg_match('/^[a-f0-9]{32}\.(jpg|png|webp|gif)$/', basename($file))) {
 				continue;
 			}
-			$missing = array_filter($this->settings['sizes'], static fn (int $width): bool => !is_file(self::sizedPath($file, $width)));
+			$missing = array_filter($this->widths(), static fn (int $width): bool => !is_file(self::sizedPath($file, $width)));
 			if ($missing === []) {
 				continue;
 			}
@@ -227,7 +232,8 @@ final class Images
 	{
 		$file = $this->absolute($path);
 		$entries = [];
-		foreach ($this->settings['sizes'] as $width) {
+		$widths = $this->widths();
+		foreach ($widths as $width) {
 			if (is_file(self::sizedPath($file, $width))) {
 				$entries[] = appUrl('/'.self::sizedPath($path, $width)).' '.$width.'w';
 			}
@@ -235,10 +241,12 @@ final class Images
 		if ($entries === []) {
 			return '';
 		}
-		if (count($entries) < count($this->settings['sizes'])) {
+		if (count($entries) < count($widths)) {
 			$info = @getimagesize($file);
 			if ($info !== false) {
-				$entries[] = appUrl('/'.$path).' '.(int) $info[0].'w';
+				// Browsers turn a JPEG that kept its EXIF orientation, so 5 to 8 (a quarter turn) swap its sides
+				$turned = $info[2] === IMAGETYPE_JPEG && self::orientation($file) >= 5;
+				$entries[] = appUrl('/'.$path).' '.$info[$turned ? 1 : 0].'w';
 			}
 		}
 		return implode(', ', $entries);
@@ -289,6 +297,16 @@ final class Images
 
 	// Internals
 
+	/**
+	 * The widths in `sizes`, narrowest first. Two names can share a width, and so a copy.
+	 *
+	 * @return list<int>
+	 */
+	private function widths(): array
+	{
+		return array_values(array_unique($this->settings['sizes']));
+	}
+
 	private function store(string $source, string $folder, bool $uploaded): string
 	{
 		$bytes = filesize($source);
@@ -301,7 +319,19 @@ final class Images
 			throw new Refused('Upload '.$this->describeTypes().' image.');
 		}
 		if ($info[0] < 1 || $info[1] < 1 || $info[0] * $info[1] > $this->settings['max_pixels']) {
-			throw new Refused('The image is too large: the limit is '.round($this->settings['max_pixels'] / 1000000, 1).' megapixels.');
+			throw new Refused('The image is too large: the limit is '.$this->describePixels().'.');
+		}
+
+		// Decoded even when the original is kept as it is, so a damaged file is never saved
+		$gif = null;
+		if ($info[2] === IMAGETYPE_GIF) {
+			$gif = Gif::clean((string) file_get_contents($source), $this->settings['max_pixels']);
+			$image = $gif === null ? null : self::decode($source, IMAGETYPE_GIF);
+		} else {
+			$image = self::decode($source, $info[2]);
+		}
+		if ($image === null) {
+			throw new Refused(self::UNREADABLE);
 		}
 
 		$dir = $this->directory($folder);
@@ -313,10 +343,13 @@ final class Images
 		// half-written image. public/.htaccess never serves hidden files.
 		$temporary = $dir.'/.tmp-'.$name;
 		try {
-			if ($this->settings['strip_metadata'] && $info[2] !== IMAGETYPE_GIF) {
-				$image = self::decode($source, $info[2]);
-				if ($image === null || !self::encode($image, $temporary, $info[2], true)) {
-					throw new Refused('The image couldn\'t be read. Try saving it again, or as another type.');
+			if ($this->settings['strip_metadata'] && $gif !== null) {
+				if (file_put_contents($temporary, $gif) !== strlen($gif)) {
+					throw new RuntimeException('Could not save the image in '.$dir.'. Check its permissions.');
+				}
+			} elseif ($this->settings['strip_metadata']) {
+				if (!self::encode($image, $temporary, $info[2], true)) {
+					throw new Refused(self::UNREADABLE);
 				}
 			} elseif (!($uploaded ? move_uploaded_file($source, $temporary) : copy($source, $temporary))) {
 				throw new RuntimeException('Could not save the image in '.$dir.'. Check its permissions.');
@@ -330,6 +363,7 @@ final class Images
 			}
 		}
 
+		unset($image); // frees its memory before makeSizes() decodes the saved file
 		$path = $this->relative($dir.'/'.$name);
 		$this->makeSizes($path);
 		return $path;
@@ -371,11 +405,7 @@ final class Images
 	/** Applies a JPEG's EXIF orientation, which saving it again would otherwise lose */
 	private static function upright(GdImage $image, string $file): GdImage
 	{
-		if (!function_exists('exif_read_data')) {
-			return $image;
-		}
-		$exif = @exif_read_data($file);
-		$orientation = is_array($exif) ? (int) ($exif['Orientation'] ?? 1) : 1;
+		$orientation = self::orientation($file);
 		if (in_array($orientation, [2, 7], true)) {
 			imageflip($image, IMG_FLIP_HORIZONTAL);
 		} elseif (in_array($orientation, [4, 5], true)) {
@@ -383,6 +413,14 @@ final class Images
 		}
 		$angle = [3 => 180, 5 => -90, 6 => -90, 7 => -90, 8 => 90][$orientation] ?? 0;
 		return $angle === 0 ? $image : (imagerotate($image, $angle, 0) ?: $image);
+	}
+
+	/** A JPEG's EXIF orientation, 1 to 8. 1 (upright) when it has none, or PHP has no EXIF. */
+	private static function orientation(string $file): int
+	{
+		$exif = function_exists('exif_read_data') ? @exif_read_data($file) : false;
+		$orientation = is_array($exif) ? (int) ($exif['Orientation'] ?? 1) : 1;
+		return $orientation >= 1 && $orientation <= 8 ? $orientation : 1;
 	}
 
 	/** public/<folder>/<$folder> */
@@ -412,8 +450,20 @@ final class Images
 
 	private function tooLarge(): string
 	{
-		$mb = $this->settings['max_bytes'] / 1048576;
-		return 'The image is too large. The limit is '.($mb >= 1 ? round($mb, 1).' MB' : round($this->settings['max_bytes'] / 1024).' KB').'.';
+		$bytes = $this->settings['max_bytes'];
+		$limit = match (true) {
+			$bytes >= 1048576 => round($bytes / 1048576, 1).' MB',
+			$bytes >= 1024 => round($bytes / 1024).' KB',
+			default => $bytes.($bytes === 1 ? ' byte' : ' bytes'),
+		};
+		return 'The image is too large. The limit is '.$limit.'.';
+	}
+
+	/** "40 megapixels", or "250,000 pixels" below one megapixel */
+	private function describePixels(): string
+	{
+		$pixels = $this->settings['max_pixels'];
+		return $pixels >= 1000000 ? round($pixels / 1000000, 1).' megapixels' : number_format($pixels).($pixels === 1 ? ' pixel' : ' pixels');
 	}
 
 	/** "a JPEG, PNG, WebP or GIF" */
